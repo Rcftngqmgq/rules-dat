@@ -18,36 +18,69 @@ jobs:
 
       - name: Download geoview (official)
         run: |
-          curl -L -o geoview \
+          curl -fL --retry 3 -o geoview \
             https://github.com/snowie2000/geoview/releases/latest/download/geoview-linux-amd64
           chmod +x geoview
 
       - name: Download latest dat files
         run: |
           mkdir -p tmp
-          curl -L -o tmp/geosite.dat \
+          curl -fL --retry 3 -o tmp/geosite.dat \
             https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat
-          curl -L -o tmp/geoip.dat \
+          curl -fL --retry 3 -o tmp/geoip.dat \
             https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat
 
-      - name: Build geosite index (using geoview)
+      - name: Build geosite index (lowercase)
         run: |
           mkdir -p data/loyalsoldier
-          ./geoview -type geosite -input tmp/geosite.dat -list > data/loyalsoldier/geosite-index.txt
+          ./geoview -type geosite -input tmp/geosite.dat \
+            | sed '/^Available codes:$/d; /^[[:space:]]*$/d' \
+            | tr '[:upper:]' '[:lower:]' \
+            | LC_ALL=C sort -u \
+            > data/loyalsoldier/geosite-index.txt
+          test -s data/loyalsoldier/geosite-index.txt
 
-      - name: Build geoip index (using geoview)
+      - name: Build geoip index (lowercase)
         run: |
-          ./geoview -type geoip -input tmp/geoip.dat -list > data/loyalsoldier/geoip-index.txt
+          ./geoview -type geoip -input tmp/geoip.dat \
+            | sed '/^Available codes:$/d; /^[[:space:]]*$/d' \
+            | tr '[:upper:]' '[:lower:]' \
+            | LC_ALL=C sort -u \
+            > data/loyalsoldier/geoip-index.txt
+          test -s data/loyalsoldier/geoip-index.txt
 
-      - name: Convert index to JSON
+      - name: Build geosite CN index (using geoview)
         run: |
-          jq -R -s 'split("\n") | map(select(length>0))' \
-            data/loyalsoldier/geosite-index.txt \
-            > data/loyalsoldier/geosite-index.json
+          index_file="data/loyalsoldier/geosite-cn-index.txt"
+          probe_file="tmp/geosite-cn-probe.txt"
+          : > "$index_file"
 
-          jq -R -s 'split("\n") | map(select(length>0))' \
-            data/loyalsoldier/geoip-index.txt \
-            > data/loyalsoldier/geoip-index.json
+          # Use geoview to apply @cn, as PassWall does for Geo extraction.
+          # Only keep selectors that actually extract at least one rule.
+          while IFS= read -r category; do
+            [ -n "$category" ] || continue
+            : > "$probe_file"
+            ./geoview -type geosite -action extract \
+              -input tmp/geosite.dat -list "${category}@cn" \
+              -lowmem=true -strict=false -regex=true \
+              -output "$probe_file"
+            if grep -q '[^[:space:]]' "$probe_file"; then
+              printf '%s@cn\n' "$category" >> "$index_file"
+            fi
+          done < data/loyalsoldier/geosite-index.txt
+
+          LC_ALL=C sort -u -o "$index_file" "$index_file"
+          test -s "$index_file"
+          rm -f "$probe_file"
+          echo "CN index entries: $(wc -l < "$index_file")"
+
+      - name: Convert indexes to JSON
+        run: |
+          for name in geosite-index geoip-index geosite-cn-index; do
+            jq -R -s 'split("\n") | map(select(length > 0))' \
+              "data/loyalsoldier/${name}.txt" \
+              > "data/loyalsoldier/${name}.json"
+          done
 
       - name: Commit and push
         run: |
