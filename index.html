@@ -171,6 +171,16 @@ button:disabled {
       </label>
 
       <label>
+        <input type="checkbox" id="bm7">
+        BlackMatrix7（Clash）
+      </label>
+
+      <label>
+        <input type="checkbox" id="lyc">
+        2dust（sing-box-rules）
+      </label>
+
+      <label>
         <input type="checkbox" id="xray">
         Xray-rules-dat（索引）
       </label>
@@ -181,31 +191,21 @@ button:disabled {
       </label>
 
       <label>
-        <input type="checkbox" id="bm7">
-        BlackMatrix7（Clash）
-      </label>
-
-      <label>
         <input type="checkbox" id="sing">
         SagerNet（sing-geosite）
-      </label>
-
-      <label>
-        <input type="checkbox" id="lyc">
-        2dust（sing-box-rules）
       </label>
     </div>
   </div>
 
   <div class="top-grid">
     <div class="card">
-      <h2>域名查询（每行一个）</h2>
+      <h2>规则名称查询（每行一个，支持 @cn）</h2>
 
       <div class="query-row">
-        <textarea id="query" placeholder="cloudflare
-github
-gitlab
-google"></textarea>
+        <textarea id="query" placeholder="microsoft
+microsoft@cn
+apple@cn
+apple-cn"></textarea>
 
         <button id="generate" type="button">生成规则</button>
       </div>
@@ -253,7 +253,8 @@ const INDEX_SOURCES = [
   {
     id: 'ls',
     label: 'Loyalsoldier',
-    directory: './data/loyalsoldier'
+    directory: './data/loyalsoldier',
+    cnIndex: true
   },
   {
     id: 'xray',
@@ -269,7 +270,7 @@ function log(message) {
 }
 
 async function loadIndex(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { cache: 'no-cache' });
 
   if (!response.ok) {
     throw new Error('HTTP ' + response.status + '：' + url);
@@ -305,10 +306,59 @@ async function loadSourceIndexes(source) {
     loadIndex(source.directory + '/geoip-index.json')
   ]);
 
-  const indexes = { geosite, geoip };
-  indexCache.set(source.id, indexes);
+  let warning = '';
+  if (source.cnIndex) {
+    try {
+      const cn = await loadIndex(
+        source.directory + '/geosite-cn-index.json'
+      );
+      cn.forEach(name => geosite.add(name));
+    } catch (error) {
+      warning = '⚠ ' + source.label + ' CN 索引加载失败：' +
+        error.message + '；普通查询不受影响，@cn 暂无法校验。' +
+        '索引更新后请刷新页面。';
+    }
+  }
 
+  const indexes = { geosite, geoip, warning };
+  indexCache.set(source.id, indexes);
   return indexes;
+}
+
+/* ===== DAT 导出的详细域名（geoview JSON） ===== */
+
+async function loadGeositeDetails(source, name) {
+  const url = source.directory + '/geosite/' + encodeURIComponent(name) + '.json';
+  const response = await fetch(url, { cache: 'no-cache' });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+
+  const data = await response.json();
+  if (!data || !Array.isArray(data.rules)) {
+    throw new Error('详细规则格式不正确');
+  }
+
+  const result = new Set();
+  const fields = {
+    domain: value => 'full:' + value,
+    domain_suffix: value => 'domain:' + value.replace(/^\./, ''),
+    domain_keyword: value => value,
+    domain_regex: value => 'regexp:' + value
+  };
+
+  for (const rule of data.rules) {
+    if (!rule || rule.type === 'logical' || rule.invert) {
+      throw new Error('包含无法直接展开的组合规则');
+    }
+    for (const [field, convert] of Object.entries(fields)) {
+      if (rule[field] === undefined) continue;
+      if (!Array.isArray(rule[field]) ||
+          !rule[field].every(value => typeof value === 'string' && value.length > 0)) {
+        throw new Error('详细域名格式不正确');
+      }
+      rule[field].forEach(value => result.add(convert(value)));
+    }
+  }
+  return [...result];
 }
 
 /* ===== SagerNet / sing-geosite ===== */
@@ -358,7 +408,7 @@ function normalizeRule(line) {
     return null;
   }
 
-  if (line.startsWith('domain:') || line.startsWith('full:')) {
+  if (/^(domain|full|regexp):/.test(line)) {
     return line;
   }
 
@@ -451,7 +501,7 @@ async function runQuery() {
   const items = [...new Set(
     elements.query.value
       .split(/\r?\n/)
-      .map(value => value.trim().toLowerCase())
+      .map(value => value.trim().toLowerCase().replace(/^geosite:\s*/, '').trim())
       .filter(Boolean)
   )];
 
@@ -480,14 +530,16 @@ async function runQuery() {
   const detailRules = new Set();
   const detailLines = [];
 
+  function addDetailRule(rule) {
+    if (rule && !detailRules.has(rule)) {
+      detailRules.add(rule);
+      detailLines.push(rule);
+    }
+  }
+
   function addDetailText(text) {
     for (const line of text.split(/\r?\n/)) {
-      const rule = normalizeRule(line);
-
-      if (rule && !detailRules.has(rule)) {
-        detailRules.add(rule);
-        detailLines.push(rule);
-      }
+      addDetailRule(normalizeRule(line));
     }
   }
 
@@ -508,6 +560,7 @@ async function runQuery() {
       try {
         const indexes = await loadSourceIndexes(source);
         activeSources.push({ source, indexes });
+        if (indexes.warning) log(indexes.warning);
       } catch (error) {
         log('❌ ' + source.label + ' 索引加载失败：' + error.message);
       }
@@ -521,6 +574,16 @@ async function runQuery() {
         if (indexes.geosite.has(name)) {
           geoRules.add('geosite:' + name);
           log('✔ ' + source.label + ' geosite:' + name);
+          try {
+            const rules = await loadGeositeDetails(source, name);
+            detailLines.push('# ' + source.label + ' geosite:' + name);
+            rules.forEach(addDetailRule);
+            log('✔ ' + source.label + ' 详细域名：' + rules.length + ' 条');
+          } catch (error) {
+            detailLines.push('# ' + source.label + '：详细域名暂不可用');
+            log('⚠ ' + source.label + ' geosite:' + name +
+              ' 已确认存在，详细域名暂不可用（' + error.message + '）');
+          }
         } else {
           log('❌ ' + source.label + ' geosite:' + name);
         }
