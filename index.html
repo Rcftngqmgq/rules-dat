@@ -576,7 +576,6 @@ async function runQuery() {
           log('✔ ' + source.label + ' geosite:' + name);
           try {
             const rules = await loadGeositeDetails(source, name);
-            detailLines.push('# ' + source.label + ' geosite:' + name);
             rules.forEach(addDetailRule);
             log('✔ ' + source.label + ' 详细域名：' + rules.length + ' 条');
           } catch (error) {
