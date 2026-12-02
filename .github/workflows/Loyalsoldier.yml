@@ -82,6 +82,24 @@ jobs:
               > "data/loyalsoldier/${name}.json"
           done
 
+      - name: Export geosite details (using geoview)
+        run: |
+          mkdir -p data/loyalsoldier/geosite
+          cat data/loyalsoldier/geosite-index.txt \
+              data/loyalsoldier/geosite-cn-index.txt \
+            | LC_ALL=C sort -u > tmp/geosite-detail-index.txt
+
+          while IFS= read -r category; do
+            [ -n "$category" ] || continue
+            output="data/loyalsoldier/geosite/${category}.json"
+            ./geoview -type geosite -action convert -format json \
+              -input tmp/geosite.dat -list "$category" \
+              -lowmem=true -regex=true -output "$output"
+            test -s "$output"
+            jq -e 'type == "object" and (.rules | type == "array")' \
+              "$output" > /dev/null
+          done < tmp/geosite-detail-index.txt
+
       - name: Commit and push
         run: |
           git config user.name "github-actions[bot]"
