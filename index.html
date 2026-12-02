@@ -568,6 +568,8 @@ async function runQuery() {
     }
 
     for (const name of items) {
+      // 每个查询分类独立展示，仅合并同一分类内不同来源的重复规则。
+      detailRules.clear();
       detailLines.push('# ' + name);
 
       /* Loyalsoldier 与 Xray 独立校验，输出规则统一去重 */
